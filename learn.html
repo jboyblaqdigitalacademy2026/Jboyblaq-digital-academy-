@@ -81,7 +81,7 @@ var SB_KEY="sb_publishable_QwatGWcSpnVydE7j8Uj3gQ_G5GxFsI9";
 var WHATSAPP_NUMBER="2347088238970",BANK_NAME="Zenith Bank",ACCOUNT_NAME="Pam Ambrose Aondongu",ACCOUNT_NUMBER="4204156257";
 
 var sb=supabase.createClient(SB_URL,SB_KEY);
-var S={user:null,profile:null,courses:[],enr:{},lessons:[],done:{},resume:{},err:[]},tab="my",curCourse=null,curLesson=0,payFor=null,regMode=false;
+var S={user:null,profile:null,courses:[],enr:{},lessons:[],done:{},resume:{},err:[],intros:{},introDone:{}},tab="my",curCourse=null,curLesson=0,payFor=null,regMode=false,viewIntro=false;
 function $(i){return document.getElementById(i)}
 function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})}
 function naira(n){return "\u20A6"+Number(n).toLocaleString("en-NG")}
@@ -115,12 +115,16 @@ async function loadAll(){
     sb.from("lessons").select("*").order("position").order("created_at"),
     sb.from("lesson_progress").select("lesson_id").eq("user_id",u),
     sb.from("profiles").select("*").eq("id",u).maybeSingle(),
-    sb.from("course_resume").select("*").eq("user_id",u)]);
+    sb.from("course_resume").select("*").eq("user_id",u),
+    sb.from("course_intros").select("*"),
+    sb.from("intro_completed").select("*").eq("user_id",u)]);
   S.err=[];["courses","access","lessons","progress","profile","resume"].forEach(function(n,i){if(r[i]&&r[i].error)S.err.push(n+": "+r[i].error.message)});
   S.courses=r[0].data||[];S.enr={};(r[1].data||[]).forEach(function(e){S.enr[e.course_id]=e});
   S.lessons=r[2].data||[];S.done={};(r[3].data||[]).forEach(function(p){S.done[p.lesson_id]=1});
   S.profile=r[4].data||{full_name:"",email:S.user.email};
   S.resume={};(r[5].data||[]).forEach(function(x){S.resume[x.course_id]=x});
+  S.intros={};(r[6]&&r[6].data||[]).forEach(function(i){if(i.published)S.intros[i.course_id]=i});
+  S.introDone={};(r[7]&&r[7].data||[]).forEach(function(x){S.introDone[x.course_id]=1});
 }
 function approved(cid){return S.enr[cid]&&S.enr[cid].status==="approved"}
 function lessonsOf(cid){return S.lessons.filter(function(l){return l.course_id===cid&&l.published!==false}).sort(function(a,b){return (a.position-b.position)||String(a.created_at).localeCompare(String(b.created_at))})}
@@ -147,7 +151,7 @@ function show(){
   var h="";
   if(curCourse)h=courseView();else if(tab==="my")h=myView();else if(tab==="browse")h=browseView();else h=acctView();
   $("content").innerHTML=errBanner()+h+debugPanel();
-  if(curCourse)loadVideo();
+  if(curCourse){loadVideo();loadIntroVideo()}
   var T=$("mainTabs").children;for(var i=0;i<T.length;i++)T[i].className=T[i].dataset.t===tab?"on":"";
 }
 function myView(){
@@ -156,7 +160,7 @@ function myView(){
   var h="<h2>Welcome, "+name+"</h2>";
   if(!list.length)return h+'<div class="card"><h3>No courses yet</h3><p>Courses appear here after your payment is confirmed. Pick a course to get started.</p><button class="btn b1 full" data-a="tab" data-v="browse">See all courses</button></div>';
   return h+list.map(function(c){var p=progress(c.id);
-    return '<div class="card"><span class="badge ok">Lifetime access</span><h3>'+esc(c.title)+'</h3><p>'+p.d+' of '+p.n+' lessons done</p><div class="bar"><i style="width:'+p.p+'%"></i></div><button class="btn b1 full" data-a="open" data-v="'+c.id+'">'+(p.d||S.resume[c.id]?"Continue learning":"Start learning")+'</button></div>'}).join("");
+    return '<div class="card"><span class="badge ok">Lifetime access</span><h3>'+esc(c.title)+'</h3>'+(introPending(c.id)?'<p>Start with the Welcome and Mindset Introduction.</p>':'<p>'+p.d+' of '+p.n+' lessons done</p><div class="bar"><i style="width:'+p.p+'%"></i></div>')+'<button class="btn b1 full" data-a="open" data-v="'+c.id+'">'+(introPending(c.id)?"Start introduction":(p.d||S.resume[c.id]?"Continue learning":"Start learning"))+'</button></div>'}).join("");
 }
 function browseView(){
   var h="<h2>All courses</h2>";
@@ -190,10 +194,49 @@ function finishBox(){
   return '<div class="msg">This is the final lesson of the course. Mark it complete when you finish to complete the course.</div>';
 }
 function refreshSide(){if($("pbox"))$("pbox").innerHTML=pbox();if($("plist"))$("plist").innerHTML=plist();if($("finish"))$("finish").innerHTML=finishBox()}
+function introPending(cid){return !!S.intros[cid]&&!S.introDone[cid]}
+async function refreshIntro(){
+  var a=await sb.from("course_intros").select("*"),b=await sb.from("intro_completed").select("*").eq("user_id",S.user.id);
+  if(!a.error&&a.data){S.intros={};a.data.forEach(function(i){if(i.published)S.intros[i.course_id]=i})}
+  if(!b.error&&b.data){S.introDone={};b.data.forEach(function(x){S.introDone[x.course_id]=1})}
+}
+function unlockIntro(msg){var b=$("introBtn");if(b)b.disabled=false;var n=$("inote");if(n&&msg)n.textContent=msg}
+function hookIntro(cid,fr){
+  if(!introPending(cid))return;
+  var ready=false,maxSeen=0,ok="Well done. You can now start learning.";
+  setTimeout(function(){if(!ready&&curCourse===cid&&introPending(cid))unlockIntro("You can now continue.")},20000);
+  if(typeof playerjs==="undefined"||!fr)return;
+  try{
+    var pl=new playerjs.Player(fr);
+    pl.on("ready",function(){
+      ready=true;
+      pl.on("timeupdate",function(d){if(d.seconds>maxSeen)maxSeen=d.seconds;if(d.duration&&maxSeen>=d.duration*0.8)unlockIntro(ok)});
+      pl.on("ended",function(){unlockIntro(ok)});
+    });
+  }catch(e){}
+}
+async function loadIntroVideo(){
+  if(!$("ibox"))return;var cid=curCourse,my=++vseq;
+  var r=await sb.rpc("intro_play_url",{p_course:cid});
+  if(my!==vseq||!$("ibox"))return;
+  if(r.error||!r.data){$("ibox").innerHTML='<p style="color:#fff;padding:14px;margin:0">The introduction video is not available right now.</p>';unlockIntro("The introduction video is not available right now. You can continue to Lesson 1 and watch it later.");return}
+  $("ibox").innerHTML='<iframe id="ifr" src="'+esc(r.data)+'" allow="accelerometer;gyroscope;autoplay;encrypted-media;picture-in-picture;fullscreen" allowfullscreen loading="lazy"></iframe>';
+  hookIntro(cid,$("ifr"));
+}
+function introView(c){
+  var it=S.intros[curCourse]||{},pend=introPending(curCourse);
+  var h='<a class="back" data-a="'+(pend?'back':'introBack')+'">&larr; '+(pend?'My Courses':'Back to my lessons')+'</a><h2>'+esc(c.title)+'</h2>';
+  h+='<div class="card"><span class="badge ok">Welcome</span><h3>'+esc(it.title||"Welcome and Mindset Introduction")+'</h3><div class="video" id="ibox"><p style="color:#fff;padding:14px;margin:0">Loading introduction...</p></div>';
+  if(it.notes)h+='<p class="notes" style="margin-top:12px">'+esc(it.notes)+'</p>';
+  if(pend)h+='<p class="muted" id="inote">Watch the introduction to unlock Lesson 1.</p><button class="btn b3 full" id="introBtn" data-a="introDone" disabled>I&#39;ve Completed the Introduction &mdash; Start Learning</button>';
+  else h+='<button class="btn b1 full" data-a="introBack">Back to my lessons</button>';
+  return h+'</div>';
+}
 function courseView(){
   var c=S.courses.filter(function(x){return x.id===curCourse})[0],L=lessonsOf(curCourse);
   if(!c||!approved(curCourse))return'<div class="card"><p>You do not have access to this course.</p></div>';
-  var h='<a class="back" data-a="back">&larr; My Courses</a><h2>'+esc(c.title)+'</h2>';
+  if(introPending(curCourse)||viewIntro)return introView(c);
+  var h='<a class="back" data-a="back">&larr; My Courses</a><h2>'+esc(c.title)+'</h2>'+(S.intros[curCourse]?'<p><a class="back" data-a="intro">Watch the Welcome Introduction again</a></p>':'');
   if(!L.length)return h+'<div class="card"><p>Lessons are being added. Please check back soon.</p></div>';
   if(curLesson>=L.length)curLesson=L.length-1;if(curLesson<0)curLesson=0;
   var l=L[curLesson],dn=S.done[l.id];
@@ -259,11 +302,20 @@ document.addEventListener("click",async function(e){
   var a=t.dataset.a,v=t.dataset.v;
   if(a==="tab"){tab=v;show()}
   else if(a==="logout")logout();
-  else if(a==="back"){curCourse=null;tab="my";show()}
-  else if(a==="open"){curCourse=v;await refreshLessons();var L=lessonsOf(v),i=-1,rs=S.resume[v];
+  else if(a==="back"){curCourse=null;viewIntro=false;tab="my";show()}
+  else if(a==="open"){curCourse=v;viewIntro=false;await refreshIntro();await refreshLessons();
+    if(introPending(v)){curLesson=0;show();scrollTo(0,0);return}
+    var L=lessonsOf(v),i=-1,rs=S.resume[v];
     if(rs&&rs.lesson_id){for(var k=0;k<L.length;k++){if(L[k].id===rs.lesson_id){i=k;break}}}
     if(i<0||S.done[L[i].id]){var j2=0;while(j2<L.length&&S.done[L[j2].id])j2++;if(j2<L.length)i=j2;else if(i<0)i=0}
     curLesson=i;show();scrollTo(0,0)}
+  else if(a==="intro"){viewIntro=true;show();scrollTo(0,0)}
+  else if(a==="introBack"){viewIntro=false;show();scrollTo(0,0)}
+  else if(a==="introDone"){
+    t.disabled=true;var cidI=curCourse;
+    var rI=await sb.from("intro_completed").upsert({user_id:S.user.id,course_id:cidI});
+    if(rI.error){t.disabled=false;return alert("Could not save your progress. Please try again.")}
+    S.introDone[cidI]=1;viewIntro=false;await refreshLessons();curLesson=0;show();scrollTo(0,0)}
   else if(a==="go"){gotoLesson(+v)}
   else if(a==="next"){gotoLesson(curLesson+1)}
   else if(a==="prev"){gotoLesson(curLesson-1)}
