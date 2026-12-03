@@ -83,14 +83,16 @@ $("goBtn").onclick=async function(){
 $("outBtn").onclick=function(){sb.auth.signOut()};
 
 async function load(){
-  var r=await Promise.all([sb.from("courses").select("*").order("created_at"),sb.from("enrollments").select("*").order("requested_at",{ascending:false}),sb.from("profiles").select("*").order("created_at",{ascending:false}),sb.from("lessons").select("*").order("position").order("created_at")]);
+  var r=await Promise.all([sb.from("courses").select("*").order("created_at"),sb.from("enrollments").select("*").order("requested_at",{ascending:false}),sb.from("profiles").select("*").order("created_at",{ascending:false}),sb.from("lessons").select("*").order("position").order("created_at"),sb.from("course_intros").select("*")]);
   A.courses=r[0].data||[];A.enr=r[1].data||[];A.prof=r[2].data||[];A.les=r[3].data||[];
+  A.intros={};(r[4]&&r[4].data||[]).forEach(function(i){A.intros[i.course_id]=i});
   if(!lc&&A.courses[0])lc=A.courses[0].id;
 }
 function show(){
   var T=$("tabs").children;for(var i=0;i<T.length;i++)T[i].className=T[i].dataset.t===tab?"on":"";
   $("content").innerHTML=tab==="pay"?vPay():tab==="stu"?vStu():tab==="crs"?vCrs():vLes();
   if(tab==="les")A.les.filter(function(l){return l.course_id===lc&&l.video_id&&!UP[l.id]}).forEach(chk);
+  if(tab==="les"&&A.intros[lc]&&A.intros[lc].video_id&&!UP["intro"+lc])chkI();
 }
 function vPay(){
   var P=A.enr.filter(function(e){return e.status==="pending"});
@@ -132,11 +134,57 @@ function lcard(l,i,n){var id=l.id;
   '<div class="row" style="margin-top:12px"><button class="btn b2 sm" data-a="upL" data-v="'+id+'"'+(i===0?' disabled':'')+'>Move up</button><button class="btn b2 sm" data-a="dnL" data-v="'+id+'"'+(i===n-1?' disabled':'')+'>Move down</button></div>'+
   '<div class="row" style="margin-top:10px"><button class="btn '+(l.published?'b2':'b3')+' sm" data-a="togL" data-v="'+id+'">'+(l.published?'Unpublish (make draft)':'Publish lesson')+'</button><button class="btn b4 sm" data-a="delL" data-v="'+id+'">Delete lesson</button></div></div>';
 }
+function setPI(pct,msg){var w=$("ipw"),b=$("ipb"),m=$("ipm");if(w)w.className="bar";if(b)b.style.width=pct+"%";if(m)m.textContent=msg||""}
+async function chkI(){
+  var it=A.intros[lc],e=$("ivs");if(!it||!it.video_id)return;
+  try{var r=await adm({action:"status",videoId:it.video_id});VS[it.video_id]=r.status;
+    if(e)e.textContent=(SN[r.status]||"Status "+r.status)+((r.status>=1&&r.status<4&&r.progress!=null)?" ("+r.progress+"%)":"")}
+  catch(x){if(e)e.textContent="Could not check status"}
+}
+async function uploadIntro(cid,file){
+  if(!file)return;
+  var it=A.intros[cid]||{},oldId=it.video_id,c=null,key="intro"+cid;
+  if(UP[key])return say("An upload is already running.",1);
+  UP[key]=1;
+  try{
+    setPI(0,"Preparing upload...");
+    c=await adm({action:"create",title:(it.title||"Welcome and Mindset Introduction")});
+    await new Promise(function(res,rej){
+      var u=new tus.Upload(file,{endpoint:"https://video.bunnycdn.com/tusupload",retryDelays:[0,3000,5000,10000,20000],
+        headers:{AuthorizationSignature:c.signature,AuthorizationExpire:String(c.expire),VideoId:c.videoId,LibraryId:String(c.libraryId)},
+        metadata:{filetype:file.type||"video/mp4",title:it.title||"Welcome and Mindset Introduction"},
+        onError:rej,
+        onProgress:function(x,t){var p=Math.round(x/t*100);setPI(p,"Uploading "+p+"%. Keep this page open and your screen on.")},
+        onSuccess:res});
+      u.start();
+    });
+    var r=await sb.from("course_intros").upsert({course_id:cid,video_id:c.videoId,updated_at:new Date().toISOString()});
+    if(r.error)throw new Error(r.error.message);
+    if(oldId){try{await adm({action:"delete",videoId:oldId})}catch(e){}}
+    await load();say("Introduction video uploaded. Bunny is processing it. Wait for Ready, then tap Preview and Publish.");
+  }catch(e){
+    if(c&&c.videoId){try{await adm({action:"delete",videoId:c.videoId})}catch(x){}}
+    say("Upload failed: "+(e&&e.message?e.message:e),1);
+  }
+  delete UP[key];show();
+}
+function introCard(){
+  var it=A.intros[lc]||{},h='<div class="card" style="border-color:var(--blue)"><h3>Welcome and Mindset Introduction</h3>';
+  h+='<p>'+(it.published?'<span class="badge">Published</span> Every student watches this once before Lesson 1. It is not a numbered lesson and does not count in progress.':'<span class="badge w">Not published</span> Students currently go straight to Lesson 1.')+'</p>';
+  h+='<label for="it">Title</label><input id="it" value="'+esc(it.title||"Welcome and Mindset Introduction")+'">';
+  h+='<label for="ii">Welcome message (optional text shown with the video)</label><textarea id="ii" style="min-height:120px">'+esc(it.notes||"")+'</textarea>';
+  h+='<button class="btn b1 sm" data-a="saveI">Save title and message</button>';
+  h+='<p style="margin-top:14px">'+(it.video_id?'Video: <b id="ivs">Checking...</b>':'No introduction video yet.')+'</p>';
+  h+='<div class="bar hide" id="ipw"><i id="ipb"></i></div><p class="muted" id="ipm"></p><input type="file" accept="video/*" class="hide" id="ifile" data-intro="'+lc+'">';
+  h+='<div class="row"><button class="btn b1 sm" data-a="pickI">'+(it.video_id?"Replace video":"Upload video")+'</button>'+(it.video_id?'<button class="btn b2 sm" data-a="prevI">Preview</button><button class="btn b4 sm" data-a="delIV">Delete video</button>':'')+'</div><div id="ipv"></div>';
+  h+='<div class="row" style="margin-top:10px"><button class="btn '+(it.published?'b2':'b3')+' sm" data-a="togI">'+(it.published?'Unpublish introduction':'Publish introduction')+'</button></div></div>';
+  return h;
+}
 function vLes(){
   var c=A.courses.filter(function(x){return x.id===lc})[0]||{},L=lessonsFor(lc),dr=L.filter(function(l){return !l.published}).length;
   return '<h2>Course lessons</h2><label for="lcs">Course</label><select id="lcs">'+A.courses.map(function(x){return '<option value="'+x.id+'"'+(x.id===lc?" selected":"")+'>'+esc(x.title)+'</option>'}).join("")+'</select>'+
   '<div class="card"><h3>'+esc(c.title||"")+'</h3><p>'+(c.published?'<span class="badge">Course published</span>':'<span class="badge w">Course hidden from students</span>')+' '+L.length+' lessons: '+(L.length-dr)+' published, '+dr+' drafts</p><button class="btn '+(c.published?'b2':'b3')+' full" data-a="pubC" data-v="'+lc+'">'+(c.published?'Unpublish course':'Publish complete course')+'</button></div>'+
-  '<div class="card"><h3>Add a lesson to this course</h3><p>Add each lesson with its script and video. Draft lessons stay hidden from students until you publish them.</p><label for="lt">Lesson title</label><input id="lt"><label for="ln">Written lesson script</label><textarea id="ln" style="min-height:150px"></textarea><label for="nf">Lesson video (optional, MP4 from your phone or computer)</label><input id="nf" type="file" accept="video/*"><label for="lv">Video link (optional, only if you are not uploading a video)</label><input id="lv" inputmode="url"><label for="lm">Material link, e.g. PDF (optional, https://...)</label><input id="lm" inputmode="url"><label for="lp">Lesson number</label><input id="lp" inputmode="numeric" value="'+(L.length+1)+'"><label style="display:flex;gap:10px;align-items:center"><input type="checkbox" id="nd2" checked style="width:auto;margin:0">Save as draft (hidden from students)</label><div style="height:12px"></div><button class="btn b1 full" data-a="addL">Add lesson</button></div>'+
+  introCard()+'<div class="card"><h3>Add a lesson to this course</h3><p>Add each lesson with its script and video. Draft lessons stay hidden from students until you publish them.</p><label for="lt">Lesson title</label><input id="lt"><label for="ln">Written lesson script</label><textarea id="ln" style="min-height:150px"></textarea><label for="nf">Lesson video (optional, MP4 from your phone or computer)</label><input id="nf" type="file" accept="video/*"><label for="lv">Video link (optional, only if you are not uploading a video)</label><input id="lv" inputmode="url"><label for="lm">Material link, e.g. PDF (optional, https://...)</label><input id="lm" inputmode="url"><label for="lp">Lesson number</label><input id="lp" inputmode="numeric" value="'+(L.length+1)+'"><label style="display:flex;gap:10px;align-items:center"><input type="checkbox" id="nd2" checked style="width:auto;margin:0">Save as draft (hidden from students)</label><div style="height:12px"></div><button class="btn b1 full" data-a="addL">Add lesson</button></div>'+
   '<h3 style="margin:16px 0 8px">Lessons in this course ('+L.length+')</h3>'+L.map(function(l,i){return lcard(l,i,L.length)}).join("");
 }
 async function run(q,okMsg){var r=await q;if(r.error){say("Error: "+r.error.message,1);return false}await load();show();say(okMsg);return true}
@@ -148,7 +196,7 @@ async function chk(l){
     if(e)e.textContent=(SN[r.status]||"Status "+r.status)+((r.status>=1&&r.status<4&&r.progress!=null)?" ("+r.progress+"%)":"")}
   catch(x){if(e)e.textContent="Could not check status"}
 }
-setInterval(function(){if(tab!=="les")return;A.les.filter(function(l){return l.course_id===lc&&l.video_id&&VS[l.video_id]!==4&&!UP[l.id]}).forEach(chk)},8000);
+setInterval(function(){if(tab!=="les")return;A.les.filter(function(l){return l.course_id===lc&&l.video_id&&VS[l.video_id]!==4&&!UP[l.id]}).forEach(chk);var ii=A.intros[lc];if(ii&&ii.video_id&&VS[ii.video_id]!==4&&!UP["intro"+lc])chkI()},8000);
 
 /* ---- Bunny: upload ---- */
 function setP(id,pct,msg){var w=$("pw"+id),b=$("pb"+id),m=$("pm"+id);if(w)w.className="bar";if(b)b.style.width=pct+"%";if(m)m.textContent=msg||""}
@@ -182,6 +230,7 @@ async function startUpload(lid,file){
 document.addEventListener("change",function(e){
   if(e.target.id==="lcs"){lc=e.target.value;show()}
   else if(e.target.dataset&&e.target.dataset.lid){var f=e.target.files[0];e.target.value="";startUpload(e.target.dataset.lid,f)}
+  else if(e.target.dataset&&e.target.dataset.intro){var fi=e.target.files[0];e.target.value="";uploadIntro(e.target.dataset.intro,fi)}
 });
 document.addEventListener("click",async function(e){
   var t=e.target.closest("[data-a],#tabs button");if(!t)return;
@@ -237,6 +286,23 @@ document.addEventListener("click",async function(e){
     var gr=await sb.rpc("admin_grant_access",{p_user:v,p_course:cid});
     if(gr.error)return say("Could not grant access: "+gr.error.message,1);
     await load();show();say("Access granted. The student's other courses were not changed.")}
+  else if(a==="saveI"){var itx=$("it").value.trim()||"Welcome and Mindset Introduction";
+    await run(sb.from("course_intros").upsert({course_id:lc,title:itx,notes:$("ii").value.trim()||null,updated_at:new Date().toISOString()}),"Introduction saved.")}
+  else if(a==="pickI"){if(UP["intro"+lc])return;var fi2=$("ifile");if(fi2)fi2.click()}
+  else if(a==="togI"){var it2=A.intros[lc]||{};
+    if(!it2.published&&!it2.video_id)return say("Upload the introduction video first.",1);
+    if(!it2.published){if(!confirm((VS[it2.video_id]===4?"":"The video may still be processing. ")+"Publish the introduction? Every student must watch it once before Lesson 1."))return}
+    else if(!confirm("Unpublish the introduction? Students will go straight to Lesson 1."))return;
+    await run(sb.from("course_intros").upsert({course_id:lc,published:!it2.published,updated_at:new Date().toISOString()}),it2.published?"Introduction unpublished.":"Introduction published.")}
+  else if(a==="delIV"){var it3=A.intros[lc]||{};
+    if(it3.video_id&&confirm("Delete the introduction video? The introduction will also be unpublished.")){
+      try{await adm({action:"delete",videoId:it3.video_id})}catch(x){return say("Could not delete the video: "+x.message,1)}
+      await run(sb.from("course_intros").upsert({course_id:lc,video_id:null,published:false,updated_at:new Date().toISOString()}),"Introduction video deleted.")}}
+  else if(a==="prevI"){var bx=$("ipv");if(!bx)return;if(bx.innerHTML){bx.innerHTML="";return}
+    bx.innerHTML='<p class="muted">Loading preview...</p>';
+    var ir=await sb.rpc("intro_play_url",{p_course:lc});
+    if(ir.error||!ir.data){bx.innerHTML='<div class="msg err">The preview is not ready yet. Wait until the status says Ready.</div>';return}
+    bx.innerHTML='<div class="video"><iframe src="'+esc(ir.data)+'" allow="accelerometer;gyroscope;autoplay;encrypted-media;picture-in-picture;fullscreen" allowfullscreen></iframe></div>'}
   else if(a==="pick"){if(UP[v])return;var f=$("f"+v);if(f)f.click()}
   else if(a==="delV"){var L1=lesson(v);
     if(L1&&L1.video_id&&confirm("Delete this lesson's video? Students will see no video until you upload a new one.")){
